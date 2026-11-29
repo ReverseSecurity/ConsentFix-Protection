@@ -3,7 +3,7 @@
 <#
 .SYNOPSIS
     ConsentFix / AuthCodeFix mitigation for Microsoft first-party OAuth applications.
-    Version 3.1.1
+    Version 3.2
     Author:  SecurityDummy (ReverseSecurity)
 
     ------------------------------------------------------------------
@@ -37,11 +37,22 @@
     and security groups.
 
     OPTIONAL APPS (Exchange Online PowerShell, Power Query for Excel,
-    Microsoft Whiteboard Client) are always checked by Audit but only
+    Microsoft Whiteboard Client, Microsoft Flow Mobile PROD-GCCH-CN,
+    Enterprise Roaming and Backup) are always checked by Audit but only
     protected when included. Audit, Simulate and Apply offer to include
     any optional app that nobody would be blocked from - no successful
     sign-ins, or only users already on your assignment list. You approve
     it; nothing is included automatically.
+
+    MONITORED ONLY (Microsoft Teams) is never changed. Requiring
+    assignment would block everyone who is not assigned, so Audit only
+    checks its sign-ins for ConsentFix hunting leads (see below).
+
+    CONSENTFIX HUNTING: when sign-in logs are readable, Audit lists
+    sign-ins to these apps that target the Windows Azure Active
+    Directory (Azure AD Graph) or Microsoft Intune Checkin resources,
+    which published ConsentFix research recommends hunting for. A hit is a lead to
+    check, not proof: legitimate tools can use these resources too.
 
     Run it with no parameters for an interactive menu. You must accept
     the disclaimer first. You sign in once, and can then run Audit,
@@ -173,7 +184,7 @@
 
 .NOTES
     Author  : SecurityDummy (ReverseSecurity)
-    Version : 3.1.1
+    Version : 3.2
     License : MIT. Provided AS IS, without warranty of any kind (see DISCLAIMER).
 
     Microsoft Graph PowerShell SDK 2.x
@@ -253,7 +264,7 @@ param(
     [string]$StateDirectory = "C:\ProgramData\ConsentFix"
 )
 
-$ScriptVersion = "3.1.1"
+$ScriptVersion = "3.2"
 $ScriptAuthor  = "SecurityDummy (ReverseSecurity)"
 
 
@@ -495,6 +506,24 @@ $ProtectedApps = @(
         Optional     = $true
     }
 
+    [PSCustomObject]@{
+        Name         = "Microsoft Flow Mobile PROD-GCCH-CN"
+        Risk         = "Medium"
+        RiskNote     = "Microsoft first-party app. Check Audit / Simulate for real sign-ins before including it."
+        AppId        = "57fcbcfa-7cee-4eb1-8b25-12d2030b4ee0"
+        AlwaysAssign = @()
+        Optional     = $true
+    }
+
+    [PSCustomObject]@{
+        Name         = "Enterprise Roaming and Backup"
+        Risk         = "Medium"
+        RiskNote     = "Microsoft first-party app. Check Audit / Simulate for real sign-ins, including non-interactive ones, before including it."
+        AppId        = "60c8bde5-3167-4f92-8fdb-059f6176dc0f"
+        AlwaysAssign = @()
+        Optional     = $true
+    }
+
     # This script signs in through this app. Admins are ALWAYS assigned.
     [PSCustomObject]@{
         Name         = "Microsoft Graph Command Line Tools"
@@ -504,6 +533,39 @@ $ProtectedApps = @(
         AlwaysAssign = $GraphToolsAdmins
     }
 )
+
+
+# ------------------------------------------------------------
+# MONITORED ONLY - NEVER CHANGED
+# ------------------------------------------------------------
+#
+# Also abusable by ConsentFix, but requiring assignment would block
+# everyone who is not assigned. Kept OUT of $ProtectedApps on purpose:
+# only Audit reads this list, so Simulate / Apply / Rollback can never
+# touch these apps. Use Conditional Access for them instead.
+
+$MonitorOnlyApps = @(
+
+    [PSCustomObject]@{
+        Name     = "Microsoft Teams"
+        AppId    = "1fec8e78-bce4-4aaf-ab1b-5451cc387264"
+        RiskNote = "The Teams desktop / mobile client. Locking it would block Teams for everyone not assigned."
+    }
+)
+
+
+# ------------------------------------------------------------
+# RESOURCES TO HUNT FOR
+# ------------------------------------------------------------
+#
+# Published ConsentFix research recommends hunting sign-ins to the
+# abusable apps that target these resources. Legitimate tools can use
+# them too, so a hit is a lead to check, not proof.
+
+$ConsentFixHuntResources = @{
+    "00000002-0000-0000-c000-000000000000" = "Windows Azure Active Directory (Azure AD Graph)"
+    "26a4ae64-5862-427f-a9b0-044e62572a4f" = "Microsoft Intune Checkin"
+}
 
 
 foreach ($App in $ProtectedApps) {
@@ -1880,6 +1942,113 @@ function Format-SignInDetail {
 }
 
 
+function Get-SignInSince {
+    [CmdletBinding()]
+    param(
+        [int]$Days = 30
+    )
+
+    # Invariant culture: some cultures (fi-FI, da-DK) use "." as the time
+    # separator, which would produce an invalid OData timestamp.
+    return (Get-Date).ToUniversalTime().AddDays(-$Days).ToString(
+        "yyyy-MM-ddTHH:mm:ssZ", [System.Globalization.CultureInfo]::InvariantCulture)
+}
+
+
+function ConvertTo-HuntHit {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [object]$SignIn
+    )
+
+    # One sign-in to a resource in $ConsentFixHuntResources, flattened
+    # for the hunting report at the end of Audit.
+
+    $ResourceId = "$($SignIn['resourceId'])"
+    $Code       = if ($SignIn['status']) { [int]$SignIn['status']['errorCode'] } else { -1 }
+
+    [PSCustomObject]@{
+        Time              = [datetime]$SignIn['createdDateTime']
+        UserPrincipalName = "$($SignIn['userPrincipalName'])"
+        App               = "$($SignIn['appDisplayName'])"
+        AppId             = "$($SignIn['appId'])"
+        ResourceId        = $ResourceId
+        Resource          = "$($ConsentFixHuntResources[$ResourceId])"
+        Successful        = ($Code -eq 0)
+        ErrorCode         = $Code
+        Interactive       = ($SignIn['isInteractive'] -eq $true)
+        IPAddress         = "$($SignIn['ipAddress'])"
+        Country           = if ($SignIn['location']) { "$($SignIn['location']['countryOrRegion'])" } else { "" }
+    }
+}
+
+
+function Get-HuntSignIns {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$AppId,
+
+        [int]$Days = 30,
+
+        [int]$MaxPages = 5
+    )
+
+    # Reads ONLY the sign-ins to $AppId that target a hunted resource,
+    # filtered server-side (one query per resource; resourceId supports
+    # $filter eq). Used for monitored-only apps such as Teams, where
+    # reading every sign-in would be far too much data. Throws on error.
+
+    $Since = Get-SignInSince -Days $Days
+
+    $Hits      = New-Object System.Collections.Generic.List[object]
+    $Truncated = $false
+
+    foreach ($ResourceId in @($ConsentFixHuntResources.Keys)) {
+
+        $Filter = "appId eq '$AppId' and resourceId eq '$ResourceId' and createdDateTime ge $Since and " +
+                  "signInEventTypes/any(t: t eq 'interactiveUser' or t eq 'nonInteractiveUser')"
+
+        $Uri = "https://graph.microsoft.com/beta/auditLogs/signIns?`$filter=" +
+               [uri]::EscapeDataString($Filter) +
+               "&`$top=999"
+
+        $Page = 0
+
+        while ($Uri -and $Page -lt $MaxPages) {
+
+            $Page++
+
+            $Response = Invoke-MgGraphRequest `
+                -Method GET `
+                -Uri $Uri `
+                -ErrorAction Stop
+
+            foreach ($Item in @($Response['value'])) {
+
+                if ($Item) {
+
+                    $Hits.Add((ConvertTo-HuntHit -SignIn $Item))
+                }
+            }
+
+            $Uri = $Response['@odata.nextLink']
+        }
+
+        if ($Uri) {
+
+            $Truncated = $true
+        }
+    }
+
+    return [PSCustomObject]@{
+        Hits      = $Hits.ToArray()
+        Truncated = $Truncated
+    }
+}
+
+
 function Get-AppSignInUsage {
     [CmdletBinding()]
     param(
@@ -1894,10 +2063,7 @@ function Get-AppSignInUsage {
     # Returns one row per user who signed in to the app (interactive
     # and non-interactive) in the last $Days days, or throws.
 
-    # Invariant culture: some cultures (fi-FI, da-DK) use "." as the time
-    # separator, which would produce an invalid OData timestamp.
-    $Since = (Get-Date).ToUniversalTime().AddDays(-$Days).ToString(
-        "yyyy-MM-ddTHH:mm:ssZ", [System.Globalization.CultureInfo]::InvariantCulture)
+    $Since = Get-SignInSince -Days $Days
 
     $Filter = "appId eq '$AppId' and createdDateTime ge $Since and " +
               "signInEventTypes/any(t: t eq 'interactiveUser' or t eq 'nonInteractiveUser')"
@@ -1991,6 +2157,14 @@ function Get-AppSignInUsage {
                 ($HomeTenant -and $script:Context.TenantId -and ($HomeTenant -ne $script:Context.TenantId))
             )
 
+            # Sign-ins targeting a resource ConsentFix research recommends
+            # hunting for (reported at the end of Audit).
+            $HuntHits = @(
+                $Group |
+                    Where-Object { $ConsentFixHuntResources.ContainsKey("$($_['resourceId'])") } |
+                    ForEach-Object { ConvertTo-HuntHit -SignIn $_ }
+            )
+
             [PSCustomObject]@{
                 UserId            = "$($First['userId'])"
                 UserPrincipalName = "$($First['userPrincipalName'])"
@@ -2004,6 +2178,7 @@ function Get-AppSignInUsage {
                 ErrorCodes        = $Codes
                 IPs               = $IPs
                 Countries         = $Countries
+                HuntHits          = $HuntHits
             }
         } |
         Sort-Object LastSignIn -Descending
@@ -3376,6 +3551,8 @@ function Invoke-AuditAction {
 
     $AuditResults  = @()
     $FailedAttempts = New-Object System.Collections.Generic.List[object]
+    $HuntHits      = New-Object System.Collections.Generic.List[object]
+    $HuntGaps      = New-Object System.Collections.Generic.List[string]
     $AuditIndex    = 0
 
     foreach ($App in $ProtectedApps) {
@@ -3660,6 +3837,21 @@ function Invoke-AuditAction {
                     }
                 }
 
+                $AppHunt = @($Usage.Users | ForEach-Object { @($_.HuntHits) } | Where-Object { $_ })
+
+                foreach ($H in $AppHunt) { $HuntHits.Add($H) }
+
+                if ($Usage.Truncated) {
+
+                    $HuntGaps.Add("$($App.Name) (sign-in results truncated)")
+                }
+
+                if ($AppHunt.Count -gt 0) {
+
+                    Write-Host "    HUNT: $($AppHunt.Count) sign-in(s) to Azure AD Graph / Intune Checkin (see CONSENTFIX HUNTING below)." `
+                        -ForegroundColor Magenta
+                }
+
                 foreach ($Note in $GroupAccess.Notes) {
 
                     Write-Host "    NOTE: $Note" -ForegroundColor DarkYellow
@@ -3706,6 +3898,68 @@ function Invoke-AuditAction {
     }
 
     Write-Progress -Id 1 -Activity "Audit" -Completed
+
+    # ----------------------------------------------------
+    # MONITORED-ONLY APPS (never changed)
+    # ----------------------------------------------------
+
+    foreach ($App in $MonitorOnlyApps) {
+
+        Write-Host ""
+        Write-Host "------------------------------------------------------------" -ForegroundColor DarkGray
+        Write-Host "$($App.Name)  (MONITORED ONLY - never changed by this script)" -ForegroundColor Cyan
+        Write-Host "AppId: $($App.AppId)" -ForegroundColor DarkGray
+        Write-Host "Note : $($App.RiskNote)" -ForegroundColor DarkGray
+        Write-Host "Also abusable by ConsentFix. Protect it with Conditional Access instead." -ForegroundColor DarkGray
+
+        $HuntText = "n/a"
+
+        if ($SignInCheckAvailable) {
+
+            # Own try/catch: a failure here must not switch off sign-in
+            # checks for anything else.
+            try {
+
+                $Watch = Get-HuntSignIns -AppId $App.AppId -Days $SignInLookbackDays
+
+                foreach ($H in $Watch.Hits) { $HuntHits.Add($H) }
+
+                if ($Watch.Truncated) {
+
+                    $HuntGaps.Add("$($App.Name) (sign-in results truncated)")
+                }
+
+                $HuntText = "$(@($Watch.Hits).Count)"
+
+                if (@($Watch.Hits).Count -gt 0) {
+
+                    Write-Host "    HUNT: $(@($Watch.Hits).Count) sign-in(s) to Azure AD Graph / Intune Checkin (see CONSENTFIX HUNTING below)." `
+                        -ForegroundColor Magenta
+                }
+                else {
+
+                    Write-Host "    No sign-ins to Azure AD Graph / Intune Checkin in the last $SignInLookbackDays days." -ForegroundColor Green
+                }
+            }
+            catch {
+
+                $HuntGaps.Add("$($App.Name) (could not be read: $($_.Exception.Message))")
+
+                Write-Host "    Hunting query failed: $($_.Exception.Message)" -ForegroundColor DarkYellow
+            }
+        }
+
+        $AuditResults += [PSCustomObject]@{
+            Application        = $App.Name
+            Risk               = "-"
+            SP                 = "-"
+            AssignRequired     = "-"
+            Assigned           = "-"
+            RecentUsers        = "-"
+            WouldBlock         = "-"
+            Action             = "MONITOR ONLY (hunt hits: $HuntText)"
+        }
+    }
 
     Write-Host ""
     Write-Host "AUDIT SUMMARY" -ForegroundColor Cyan
@@ -3759,6 +4013,74 @@ function Invoke-AuditAction {
 
         Write-Host "Severity is a hint from the error codes, not proof. Confirm in the Entra sign-in logs." -ForegroundColor DarkGray
     }
+
+    # ----------------------------------------------------
+    # CONSENTFIX HUNTING
+    # ----------------------------------------------------
+
+    Write-Section "CONSENTFIX HUNTING (last $SignInLookbackDays days)"
+
+    Write-Host "Published ConsentFix research recommends hunting sign-ins to these apps that target the" -ForegroundColor DarkGray
+    Write-Host "Windows Azure Active Directory (00000002-0000-0000-c000-000000000000) or" -ForegroundColor DarkGray
+    Write-Host "Microsoft Intune Checkin (26a4ae64-5862-427f-a9b0-044e62572a4f) resources." -ForegroundColor DarkGray
+    Write-Host ""
+
+    if (-not $CheckSignInLogs) {
+
+        Write-Host "Not run: sign-in check is switched off (-SkipSignInCheck)." -ForegroundColor DarkYellow
+    }
+    elseif (-not $SignInCheckAvailable) {
+
+        Write-Host "Not run or incomplete: sign-in logs could not be read (Entra ID P1/P2 and a" -ForegroundColor DarkYellow
+        Write-Host "reports-capable role are required). Hunt in the Entra sign-in logs instead." -ForegroundColor DarkYellow
+    }
+    elseif ($HuntHits.Count -eq 0) {
+
+        Write-Host "No sign-ins to those resources found." -ForegroundColor Green
+    }
+    else {
+
+        $Sorted = @($HuntHits | Sort-Object Time -Descending)
+        $Shown  = 50
+
+        foreach ($H in @($Sorted | Select-Object -First $Shown)) {
+
+            $Result = if ($H.Successful) { "SUCCESS" } else { "failed $($H.ErrorCode)" }
+            $Kind   = if ($H.Interactive) { "interactive" } else { "non-interactive" }
+            $Colour = if ($H.Successful) { "Magenta" } else { "Gray" }
+
+            Write-Host ("  {0:yyyy-MM-dd HH:mm}  {1,-38} {2,-30} -> {3}" -f `
+                $H.Time, $H.UserPrincipalName, $H.App, $H.Resource) `
+                -ForegroundColor $Colour
+
+            Write-Host ("                    {0}, {1}, IP {2}{3}" -f `
+                $Result, $Kind, $H.IPAddress, $(if ($H.Country) { " ($($H.Country))" })) `
+                -ForegroundColor DarkGray
+        }
+
+        if ($Sorted.Count -gt $Shown) {
+
+            Write-Host "  ... and $($Sorted.Count - $Shown) more. Filter the Entra sign-in logs by these app and resource IDs." -ForegroundColor DarkGray
+        }
+
+        $HuntUsers = @($HuntHits | Select-Object -ExpandProperty UserPrincipalName -Unique)
+        $HuntOk    = @($HuntHits | Where-Object { $_.Successful }).Count
+
+        Write-Host ""
+        Write-Host "$($HuntHits.Count) sign-in(s) ($HuntOk successful) by $($HuntUsers.Count) user(s)." -ForegroundColor White
+        Write-Host "This is a lead to check, not proof: legitimate tools can use these resources too." -ForegroundColor Yellow
+        Write-Host "Ask each user whether they ran the tool at that time, and check the IP address." -ForegroundColor Yellow
+        Write-Host "If a sign-in was not them, revoke their sessions and investigate." -ForegroundColor Yellow
+    }
+
+    foreach ($Gap in $HuntGaps) {
+
+        Write-Host "Incomplete: $Gap" -ForegroundColor DarkYellow
+    }
+
+    Write-Host ""
+    Write-Host "The same research also recommends enabling the AADGraphActivityLogs diagnostic log." -ForegroundColor DarkGray
+    Write-Host "This script does not change diagnostic settings." -ForegroundColor DarkGray
 
     Write-Host ""
     Write-Host "AUDIT COMPLETE." -ForegroundColor Green
@@ -4106,7 +4428,8 @@ of those accounts) and run Apply again.
     # PROCESS APPLICATIONS
     # --------------------------------------------------------
 
-    $ApplyIndex = 0
+    $ApplyIndex   = 0
+    $CreateFailed = @{}
 
     foreach ($App in $AppsToProcess) {
 
@@ -4179,9 +4502,23 @@ of those accounts) and run Apply again.
 
             Write-Host "Creating service principal..." -ForegroundColor Cyan
 
-            $NewSP = New-MgServicePrincipal `
-                -AppId $App.AppId `
-                -ErrorAction Stop
+            try {
+
+                $NewSP = New-MgServicePrincipal `
+                    -AppId $App.AppId `
+                    -ErrorAction Stop
+            }
+            catch {
+
+                # Nothing was created or recorded for this app, so skipping
+                # it is safe. The other apps carry on.
+                Write-Host "Could not create the service principal: $($_.Exception.Message)" -ForegroundColor Red
+                Write-Host "SKIPPED - $($App.Name) was not changed. Check the app ID in the Entra portal." -ForegroundColor Red
+
+                $CreateFailed[$App.AppId] = $true
+
+                continue
+            }
 
             Write-Host "Created: $($NewSP.Id)" -ForegroundColor Green
 
@@ -4446,6 +4783,16 @@ of those accounts) and run Apply again.
     $VerificationFailed = $false
 
     foreach ($App in $AppsToProcess) {
+
+        if ($CreateFailed[$App.AppId]) {
+
+            Write-Host "$($App.Name): SKIPPED (service principal could not be created; not changed)." `
+                -ForegroundColor Red
+
+            $VerificationFailed = $true
+
+            continue
+        }
 
         $TargetUsers = @(Get-TargetUsers -App $App)
 
@@ -4840,7 +5187,7 @@ while ($true) {
     Write-Host "  [3] Apply      - simulate, choose apps, then protect them" -ForegroundColor Red
     Write-Host "  [4] Rollback   - revert everything this script changed" -ForegroundColor Yellow
     Write-Host "  [5] Change which users are assigned to new apps" -ForegroundColor White
-    Write-Host "  [6] Choose optional apps (Exchange, Power Query, Whiteboard)" -ForegroundColor White
+    Write-Host "  [6] Choose optional apps (Exchange, Power Query, Whiteboard, Flow Mobile, Roaming)" -ForegroundColor White
     Write-Host "  [7] Change which groups are assigned to new apps" -ForegroundColor White
     Write-Host "  [Q] Quit" -ForegroundColor White
     Write-Host ""

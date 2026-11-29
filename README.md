@@ -26,7 +26,7 @@ It works because Azure CLI, Azure PowerShell, Visual Studio, Graph PowerShell an
 
 It does this the careful way:
 
-- **Audit** shows where you stand today. Read-only.
+- **Audit** shows where you stand today, and hunts your sign-in logs for ConsentFix leads. Read-only.
 - **Simulate** reads your sign-in logs and tells you exactly who would be blocked, app by app, with a plain verdict: SAFE, REVIEW, HIGH RISK, UNKNOWN or BLOCKED.
 - **Apply** protects only what you approve, and refuses to lock you out.
 - **Rollback** undoes it, for one app or all of them.
@@ -60,7 +60,7 @@ ConsentFix, also known as **AuthCodeFix**, is an OAuth authorization-code phishi
 
 There's no fake login page to spot, no password stolen, and no consent screen, because Microsoft's own tools are pre-consented. In 2026 an automated kit known as "ConsentFix v3" began circulating that runs the whole chain for the attacker.
 
-The most direct fix is to stop letting everyone sign in to these apps. This script does that for the best-known abusable admin and developer apps, with impact checks so you don't break your admins, developers or partners on the way. Published lists of abusable Microsoft apps are longer than this one, so treat the table below as a strong baseline rather than a complete list.
+The most direct fix is to stop letting everyone sign in to these apps. This script does that for the best-known abusable admin and developer apps, with impact checks so you don't break your admins, developers or partners on the way. It covers every app on the published January 2026 list of 11 apps abused by ConsentFix (Microsoft Teams is monitored rather than locked, see below). Wider lists of Microsoft first-party apps exist, so treat the table below as a strong baseline rather than a complete list.
 
 ## What the script does
 
@@ -88,8 +88,13 @@ For each app you choose to protect, it:
 | Exchange Online PowerShell | `fb78d390-0c51-40cd-8e17-fdbfab77341b` | `Connect-ExchangeOnline` | Optional |
 | Microsoft Power Query for Excel | `a672d62c-fc7b-4e81-a576-e60dc46e951d` | Excel *Get Data* from Microsoft sources | Optional |
 | Microsoft Whiteboard Client | `57336123-6e14-4acc-8dcf-287b6088aa28` | Whiteboard desktop and mobile | Optional |
+| Microsoft Flow Mobile PROD-GCCH-CN | `57fcbcfa-7cee-4eb1-8b25-12d2030b4ee0` | Check Audit for real use | Optional |
+| Enterprise Roaming and Backup | `60c8bde5-3167-4f92-8fdb-059f6176dc0f` | Check Audit for real use, including non-interactive sign-ins | Optional |
+| Microsoft Teams | `1fec8e78-bce4-4aaf-ab1b-5451cc387264` | The Teams desktop and mobile client | Monitored only, never changed |
 
 **Optional apps** are always audited, but only protected if you include them. If the sign-in logs show nobody would be blocked (no one uses the app, or only people already on your list), the script offers to include it. You still have to say yes.
+
+**Microsoft Teams** is abusable too, but requiring assignment on it would block Teams for everyone you don't assign, which in practice is the whole company. So the script never changes it. It's kept in a separate list that only Audit reads, and Audit checks its sign-ins for ConsentFix leads (below). Protect it with Conditional Access instead.
 
 ## Know the impact before you change anything
 
@@ -106,6 +111,14 @@ Simulate reads up to 30 days of interactive **and** non-interactive sign-ins for
 It also flags **external and partner accounts** (partner technicians signing in from another tenant, such as MSPs using GDAP, may not be assignable) and **accounts with only non-interactive sign-ins**, which usually means a script or scheduled task.
 
 Audit has a bonus: it lists **failed sign-ins to these apps by people who don't use them**, ranked by what the error codes suggest. A row like *"PASSWORD ACCEPTED, stopped at MFA"* is worth a phone call. Many different users failing on admin tools they've never touched is a classic sign of an active phishing or password-spray campaign.
+
+## Hunt for ConsentFix sign-ins
+
+Published ConsentFix incident research recommends hunting sign-ins to the abusable apps that target two resources: **Windows Azure Active Directory** (Azure AD Graph, `00000002-0000-0000-c000-000000000000`) and **Microsoft Intune Checkin** (`26a4ae64-5862-427f-a9b0-044e62572a4f`). When it can read sign-in logs, Audit does this for every app in the table, Teams included, and lists each hit with the user, time, result, interactive or not, and IP address and country.
+
+A hit is a lead to check, not proof. Legitimate tools can use these resources too. Ask the user whether they ran the tool at that time, check the IP address, and if it wasn't them, revoke their sessions and investigate.
+
+The same research also recommends turning on the `AADGraphActivityLogs` diagnostic log. That's a diagnostic setting the script doesn't change, so enable it yourself.
 
 ## Built so you can't hurt yourself
 
@@ -195,6 +208,9 @@ Accounts that sign in from a partner's tenant may not be assignable in yours. Si
 
 **Does this stop ConsentFix completely?**
 It removes the attack path for everyone you haven't assigned, which is almost everyone. The people you *do* assign (your admins) can still be phished, and they're the most valuable targets. MFA, even phishing-resistant MFA, doesn't stop it on its own, because the victim signs in on the real Microsoft page. Pair this with Conditional Access that limits these apps to trusted locations and managed or compliant devices, and watch sign-ins to them. Token Protection is sometimes suggested too, but Microsoft currently supports it for a limited set of apps (Exchange Online, SharePoint Online, Teams, and Azure Resource Manager in preview), so check whether it covers your case. Think of it as shrinking the target from the whole company to a short list of people you can protect harder.
+
+**Why isn't Microsoft Teams locked?**
+Because requiring assignment would block Teams for everyone you don't assign. The script only monitors it and hunts its sign-ins. Use Conditional Access to restrict it.
 
 **Why "consent for yourself only"?**
 Because org-wide consent would quietly hand these high-privilege Graph scopes to every assigned user with no consent screen, and a missing consent screen is exactly what ConsentFix-style phishing relies on. Consenting for yourself is enough for the script to work.

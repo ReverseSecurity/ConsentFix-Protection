@@ -29,7 +29,7 @@
   "programmingLanguage": "PowerShell",
   "runtimePlatform": "Windows PowerShell 5.1, PowerShell 7",
   "license": "https://opensource.org/licenses/MIT",
-  "version": "3.1.1",
+  "version": "3.2",
   "author": { "@type": "Person", "name": "SecurityDummy", "url": "https://github.com/ReverseSecurity" },
   "keywords": "ConsentFix, AuthCodeFix, OAuth phishing, Entra ID, Azure CLI, Microsoft Graph"
 }
@@ -141,7 +141,7 @@
     <h2>The fix: only approved people can sign in</h2>
     <p>The script turns on <code>Assignment required</code> for each abusable Microsoft app and assigns only the admins, developers and security groups you choose. Everyone else is refused by Entra ID (<code>AADSTS50105</code>), so a phishing page gets nothing.</p>
     <div class="grid">
-      <div class="card"><h3>Audit</h3><p>Read-only. See which apps are open today, who uses them, and who has been failing to sign in to tools they never use.</p></div>
+      <div class="card"><h3>Audit</h3><p>Read-only. See which apps are open today, who uses them, and who has been failing to sign in to tools they never use. Also hunts sign-ins for ConsentFix leads.</p></div>
       <div class="card"><h3>Simulate</h3><p>Reads 30 days of sign-in logs and tells you, per app, exactly who would be blocked. A plain verdict for each one.</p></div>
       <div class="card"><h3>Apply</h3><p>Protects only what you approve. Assigns people first, then locks. Refuses to lock you out.</p></div>
       <div class="card"><h3>Rollback</h3><p>Undo one app or all of them. Only the script's own changes are reversed.</p></div>
@@ -201,8 +201,20 @@ Unblock-File .\ConsentFix-Protection.ps1
       <tr><td>Exchange Online PowerShell</td><td><code>fb78d390-0c51-40cd-8e17-fdbfab77341b</code></td><td>Optional</td></tr>
       <tr><td>Microsoft Power Query for Excel</td><td><code>a672d62c-fc7b-4e81-a576-e60dc46e951d</code></td><td>Optional</td></tr>
       <tr><td>Microsoft Whiteboard Client</td><td><code>57336123-6e14-4acc-8dcf-287b6088aa28</code></td><td>Optional</td></tr>
+      <tr><td>Microsoft Flow Mobile PROD-GCCH-CN</td><td><code>57fcbcfa-7cee-4eb1-8b25-12d2030b4ee0</code></td><td>Optional</td></tr>
+      <tr><td>Enterprise Roaming and Backup</td><td><code>60c8bde5-3167-4f92-8fdb-059f6176dc0f</code></td><td>Optional</td></tr>
+      <tr><td>Microsoft Teams</td><td><code>1fec8e78-bce4-4aaf-ab1b-5451cc387264</code></td><td>Monitored only, never changed</td></tr>
     </table>
     </div>
+    <p style="margin-top:16px">Optional apps are audited, and offered for protection only when nobody would be blocked. Microsoft Teams is never changed, because requiring assignment would block Teams for everyone you don't assign. Protect it with Conditional Access; the script only hunts its sign-ins.</p>
+  </div>
+</section>
+
+<section id="hunting">
+  <div class="wrap">
+    <h2>Hunt for ConsentFix sign-ins</h2>
+    <p>Published ConsentFix incident research recommends hunting sign-ins to the abusable apps that target <b>Windows Azure Active Directory</b> (Azure AD Graph, <code>00000002-0000-0000-c000-000000000000</code>) and <b>Microsoft Intune Checkin</b> (<code>26a4ae64-5862-427f-a9b0-044e62572a4f</code>). Audit does this for every app above, Teams included, and lists each hit with user, time, result and IP address.</p>
+    <p>A hit is a lead to check, not proof: legitimate tools can use these resources too. The same research also recommends turning on the <code>AADGraphActivityLogs</code> diagnostic log, which you enable yourself.</p>
   </div>
 </section>
 
@@ -214,6 +226,7 @@ Unblock-File .\ConsentFix-Protection.ps1
     <details><summary>What about MSP or partner technicians (GDAP)?</summary><p>Accounts signing in from a partner's tenant may not be assignable in yours. They're marked EXTERNAL and the app is rated HIGH RISK so you can decide.</p></details>
     <details><summary>Does this stop ConsentFix completely?</summary><p>It removes the attack path for everyone you haven't assigned. Your assigned admins can still be phished, and MFA alone doesn't stop it. Pair it with Conditional Access that limits these apps to trusted locations and managed or compliant devices, and monitor sign-ins to them.</p></details>
     <details><summary>Can't I just do this in the Entra portal?</summary><p>Only for apps that already have a service principal in your tenant, and with no impact check, lockout guard or rollback. The script creates missing ones, checks impact, and records every change.</p></details>
+    <details><summary>Why isn't Microsoft Teams locked?</summary><p>Requiring assignment would block Teams for everyone you don't assign. The script only monitors it and hunts its sign-ins. Use Conditional Access to restrict it.</p></details>
     <details><summary>Is it free?</summary><p>Yes. MIT licensed, no telemetry, no account. It talks only to Microsoft Graph and Entra ID.</p></details>
   </div>
 </section>
@@ -221,7 +234,7 @@ Unblock-File .\ConsentFix-Protection.ps1
 
 <footer>
   <div class="wrap">
-    <p>ConsentFix Protection v3.1.1 by <a href="https://github.com/ReverseSecurity">SecurityDummy (ReverseSecurity)</a>. MIT licensed. Not a Microsoft product. Provided as is, without warranty. Run Audit and Simulate first.</p>  </div>
+    <p>ConsentFix Protection v3.2 by <a href="https://github.com/ReverseSecurity">SecurityDummy (ReverseSecurity)</a>. MIT licensed. Not a Microsoft product. Provided as is, without warranty. Run Audit and Simulate first.</p>  </div>
 </footer>
 
 </body>
