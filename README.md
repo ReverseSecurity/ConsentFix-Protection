@@ -1,6 +1,6 @@
 <div align="center">
 
-# ConsentFix Protection for Microsoft Entra ID
+# ConsentFix Protection for Microsoft Entra ID - O365 / Entra hardening
 
 **Stop ConsentFix and AuthCodeFix OAuth phishing by locking down Azure CLI, Azure PowerShell, Microsoft Graph Command Line Tools and other Microsoft first-party apps, safely, with a dry run and one-click rollback.**
 
