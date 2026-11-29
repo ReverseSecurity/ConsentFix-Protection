@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ConsentFix Protection: Stop ConsentFix / AuthCodeFix OAuth Phishing in Microsoft Entra ID</title>
+<meta name="description" content="Free PowerShell script that protects Microsoft Entra ID from ConsentFix and AuthCodeFix OAuth phishing. Lock down Azure CLI, Azure PowerShell, Graph Command Line Tools and other first-party apps with user assignment. Audit, simulate, apply and roll back safely.">
+<meta name="keywords" content="ConsentFix, AuthCodeFix, OAuth phishing, Entra ID, Azure AD, Azure CLI, Azure PowerShell, Microsoft Graph Command Line Tools, appRoleAssignmentRequired, consent phishing, Microsoft 365 security, PowerShell">
+<meta name="author" content="SecurityDummy (ReverseSecurity)">
+<meta name="robots" content="index, follow">
+<link rel="canonical" href="https://reversesecurity.github.io/ConsentFix-Protection/">
+
+<meta property="og:type" content="website">
+<meta property="og:title" content="ConsentFix Protection for Microsoft Entra ID">
+<meta property="og:description" content="Stop ConsentFix and AuthCodeFix OAuth phishing. Lock down Azure CLI and other Microsoft first-party apps safely, with a dry run and one-click rollback.">
+<meta property="og:url" content="https://reversesecurity.github.io/ConsentFix-Protection/">
+<meta property="og:site_name" content="ConsentFix Protection">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="ConsentFix Protection for Microsoft Entra ID">
+<meta name="twitter:description" content="Free PowerShell script that stops ConsentFix / AuthCodeFix OAuth phishing by locking down Azure CLI and other Microsoft first-party apps.">
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareSourceCode",
+  "name": "ConsentFix Protection",
+  "description": "PowerShell script that protects Microsoft Entra ID from ConsentFix / AuthCodeFix OAuth authorization-code phishing by requiring user assignment on Microsoft first-party apps such as Azure CLI, Azure PowerShell and Microsoft Graph Command Line Tools.",
+  "codeRepository": "https://github.com/ReverseSecurity/ConsentFix-Protection",
+  "programmingLanguage": "PowerShell",
+  "runtimePlatform": "Windows PowerShell 5.1, PowerShell 7",
+  "license": "https://opensource.org/licenses/MIT",
+  "version": "3.1.1",
+  "author": { "@type": "Person", "name": "SecurityDummy", "url": "https://github.com/ReverseSecurity" },
+  "keywords": "ConsentFix, AuthCodeFix, OAuth phishing, Entra ID, Azure CLI, Microsoft Graph"
+}
+</script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    { "@type": "Question", "name": "What is ConsentFix?",
+      "acceptedAnswer": { "@type": "Answer", "text": "ConsentFix, also called AuthCodeFix, is an OAuth authorization-code phishing technique. The victim opens a real Microsoft sign-in link for Azure CLI (usually already signed in, so no prompt appears), then pastes the localhost address containing the authorization code into a phishing page. The attacker redeems the code for tokens and takes over the account, bypassing MFA." } },
+    { "@type": "Question", "name": "How do I protect Azure CLI from ConsentFix?",
+      "acceptedAnswer": { "@type": "Answer", "text": "Require user assignment on the Azure CLI service principal (and other abusable Microsoft first-party apps) and assign only the admins and developers who need it. ConsentFix Protection creates the service principals, checks sign-in logs for impact, assigns approved users and groups, and turns on assignment required, with full rollback." } },
+    { "@type": "Question", "name": "Will requiring assignment break service principal or certificate automation?",
+      "acceptedAnswer": { "@type": "Answer", "text": "No. App-only authentication with a certificate, secret or managed identity does not sign in as a user through these apps, so user assignment does not affect it. Only automation that signs in as a user is affected, and the simulation flags it." } },
+    { "@type": "Question", "name": "Does user assignment stop ConsentFix completely?",
+      "acceptedAnswer": { "@type": "Answer", "text": "It removes the attack path for everyone who is not assigned. Assigned admins can still be phished, and MFA alone does not stop it, so pair it with Conditional Access that limits these apps to trusted locations and managed or compliant devices, and monitor sign-ins to them." } }
+  ]
+}
+</script>
+
+<style>
+  :root {
+    --bg: #ffffff; --fg: #1b1f24; --muted: #57606a; --line: #d8dee4;
+    --card: #f6f8fa; --accent: #0969da; --accent-ink: #ffffff;
+    --ok: #1a7f37; --warn: #9a6700; --bad: #cf222e;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0d1117; --fg: #e6edf3; --muted: #8d96a0; --line: #30363d;
+      --card: #161b22; --accent: #4493f8; --accent-ink: #0d1117;
+      --ok: #3fb950; --warn: #d29922; --bad: #f85149;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 17px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  a { color: var(--accent); }
+  .wrap { max-width: 920px; margin: 0 auto; padding: 0 22px; }
+  header.hero { padding: 72px 0 48px; border-bottom: 1px solid var(--line); }
+  .eyebrow { font-size: 14px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); margin: 0 0 12px; }
+  h1 { font-size: clamp(32px, 5vw, 48px); line-height: 1.12; margin: 0 0 18px; letter-spacing: -.02em; }
+  .lede { font-size: 20px; color: var(--muted); margin: 0 0 28px; max-width: 760px; }
+  .cta { display: flex; gap: 12px; flex-wrap: wrap; }
+  .btn { display: inline-block; padding: 12px 20px; border-radius: 8px; font-weight: 600; text-decoration: none; border: 1px solid var(--line); color: var(--fg); background: var(--card); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+  section { padding: 52px 0; border-bottom: 1px solid var(--line); }
+  h2 { font-size: 28px; margin: 0 0 16px; letter-spacing: -.01em; }
+  h3 { font-size: 19px; margin: 24px 0 6px; }
+  p { margin: 0 0 14px; }
+  .steps { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); margin: 22px 0 0; padding: 0; list-style: none; counter-reset: s; }
+  .steps li { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px 16px 16px 16px; counter-increment: s; }
+  .steps li::before { content: counter(s); display: inline-block; width: 26px; height: 26px; line-height: 26px; text-align: center; border-radius: 50%; background: var(--accent); color: var(--accent-ink); font-weight: 700; font-size: 14px; margin-bottom: 8px; }
+  .steps b { display: block; margin-bottom: 4px; }
+  .grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); margin-top: 20px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 18px; }
+  .card h3 { margin-top: 0; }
+  pre { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; overflow-x: auto; font-size: 14px; line-height: 1.5; }
+  code { font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace; font-size: .92em; }
+  .note { border-left: 4px solid var(--warn); background: var(--card); padding: 12px 16px; border-radius: 0 8px 8px 0; margin: 18px 0 0; }
+  table { width: 100%; border-collapse: collapse; font-size: 15px; margin-top: 16px; }
+  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+  td code { font-size: 13px; word-break: break-all; }
+  .tag { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); white-space: nowrap; }
+  .v-safe { color: var(--ok); } .v-review { color: var(--warn); } .v-high { color: var(--bad); }
+  details { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 18px; margin: 10px 0; }
+  summary { cursor: pointer; font-weight: 600; }
+  details p { margin: 10px 0 0; }
+  footer { padding: 36px 0 56px; color: var(--muted); font-size: 15px; }
+  .table-scroll { overflow-x: auto; }
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <p class="eyebrow">Free PowerShell tool for Microsoft Entra ID</p>
+    <h1>Stop ConsentFix before it reaches your admins</h1>
+    <p class="lede">ConsentFix and AuthCodeFix phishing steal Microsoft 365 accounts through Azure CLI and other trusted Microsoft apps, MFA and all. This script locks those apps to the people who actually need them, shows you the impact first, and undoes everything with one command.</p>
+    <div class="cta">
+      <a class="btn primary" href="https://github.com/ReverseSecurity/ConsentFix-Protection">Get it on GitHub</a>
+      <a class="btn" href="#quick-start">Quick start</a>
+      <a class="btn" href="#faq">FAQ</a>
+    </div>
+  </div>
+</header>
+
+<main>
+<section id="attack">
+  <div class="wrap">
+    <h2>How ConsentFix steals an account</h2>
+    <p>There's no fake login page and no stolen password. The victim signs in to the real Microsoft, which is exactly why it works.</p>
+    <ol class="steps">
+      <li><b>A fake "human" check</b>A page shows a fake verification step, such as a fake Cloudflare check, in the style of ClickFix.</li>
+      <li><b>A real Microsoft link</b>They click a genuine Azure CLI sign-in link. Already signed in, they see no password or MFA prompt.</li>
+      <li><b>Copy and paste</b>The browser lands on a broken-looking localhost address holding an OAuth code. They paste it back.</li>
+      <li><b>Account taken over</b>The attacker redeems the code for tokens and is now signed in as them.</li>
+    </ol>
+    <p style="margin-top:20px">Azure CLI, Azure PowerShell, Visual Studio and Graph PowerShell are trusted in every tenant by default, so anyone in your organization can sign in to them. The technique was publicly disclosed in December 2025, is also known as AuthCodeFix, and was automated in 2026 by a kit known as ConsentFix v3.</p>
+  </div>
+</section>
+
+<section id="fix">
+  <div class="wrap">
+    <h2>The fix: only approved people can sign in</h2>
+    <p>The script turns on <code>Assignment required</code> for each abusable Microsoft app and assigns only the admins, developers and security groups you choose. Everyone else is refused by Entra ID (<code>AADSTS50105</code>), so a phishing page gets nothing.</p>
+    <div class="grid">
+      <div class="card"><h3>Audit</h3><p>Read-only. See which apps are open today, who uses them, and who has been failing to sign in to tools they never use.</p></div>
+      <div class="card"><h3>Simulate</h3><p>Reads 30 days of sign-in logs and tells you, per app, exactly who would be blocked. A plain verdict for each one.</p></div>
+      <div class="card"><h3>Apply</h3><p>Protects only what you approve. Assigns people first, then locks. Refuses to lock you out.</p></div>
+      <div class="card"><h3>Rollback</h3><p>Undo one app or all of them. Only the script's own changes are reversed.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="quick-start">
+  <div class="wrap">
+    <h2>Quick start</h2>
+<pre><code># 1. Install Microsoft Graph PowerShell (once)
+Install-Module Microsoft.Graph -Scope CurrentUser
+
+# 2. Download the script and unblock it
+Invoke-WebRequest https://raw.githubusercontent.com/ReverseSecurity/ConsentFix-Protection/main/ConsentFix-Protection.ps1 -OutFile ConsentFix-Protection.ps1
+Unblock-File .\ConsentFix-Protection.ps1
+
+# 3. Run it, then start with Audit and Simulate
+.\ConsentFix-Protection.ps1</code></pre>
+    <p>Nothing changes in your tenant until you type <code>APPLY</code>.</p>
+    <p class="note"><b>Consent for yourself only.</b> When the permission prompt appears, leave "Consent on behalf of your organization" unticked.</p>
+  </div>
+</section>
+
+<section id="verdicts">
+  <div class="wrap">
+    <h2>Know the impact before you change anything</h2>
+    <div class="table-scroll">
+    <table>
+      <tr><th>Verdict</th><th>What it means</th></tr>
+      <tr><td><span class="tag v-safe">SAFE</span></td><td>Nobody outside your list used the app recently.</td></tr>
+      <tr><td><span class="tag v-review">REVIEW</span></td><td>Some people would lose access. Assign them or confirm they don't need it.</td></tr>
+      <tr><td><span class="tag v-high">HIGH RISK</span></td><td>Partner/guest accounts or likely automation would break.</td></tr>
+      <tr><td><span class="tag v-review">UNKNOWN</span></td><td>No sign-in data. Check the logs yourself.</td></tr>
+      <tr><td><span class="tag v-high">BLOCKED</span></td><td>Apply won't touch it, because it would lock you out.</td></tr>
+    </table>
+    </div>
+  </div>
+</section>
+
+<section id="apps">
+  <div class="wrap">
+    <h2>Apps it protects</h2>
+    <div class="table-scroll">
+    <table>
+      <tr><th>App</th><th>App ID</th><th>Default</th></tr>
+      <tr><td>Azure CLI</td><td><code>04b07795-8ddb-461a-bbee-02f9e1bf7b46</code></td><td>Protected</td></tr>
+      <tr><td>Azure PowerShell</td><td><code>1950a258-227b-4e31-a9cf-717495945fc2</code></td><td>Protected</td></tr>
+      <tr><td>Visual Studio</td><td><code>04f0c124-f2bc-4f59-8241-bf6df9866bbd</code></td><td>Protected</td></tr>
+      <tr><td>Visual Studio (second app ID)</td><td><code>872cd9fa-d31f-45e0-9eab-6e460a02d1f1</code></td><td>Protected</td></tr>
+      <tr><td>VS Code</td><td><code>aebc6443-996d-45c2-90f0-388ff96faa56</code></td><td>Protected</td></tr>
+      <tr><td>Teams PowerShell</td><td><code>12128f48-ec9e-42f0-b203-ea49fb6af367</code></td><td>Protected</td></tr>
+      <tr><td>SharePoint Online Management Shell</td><td><code>9bc3ab49-b65d-410a-85ad-de819febfddc</code></td><td>Protected</td></tr>
+      <tr><td>Aadrm Admin PowerShell</td><td><code>90f610bf-206d-4950-b61d-37fa6fd1b224</code></td><td>Protected</td></tr>
+      <tr><td>Graph Explorer</td><td><code>de8bc8b5-d9f9-48b1-a8ad-b748da725064</code></td><td>Protected</td></tr>
+      <tr><td>Microsoft Graph Command Line Tools</td><td><code>14d82eec-204b-4c2f-b7e8-296a70dab67e</code></td><td>Protected, admins kept</td></tr>
+      <tr><td>Exchange Online PowerShell</td><td><code>fb78d390-0c51-40cd-8e17-fdbfab77341b</code></td><td>Optional</td></tr>
+      <tr><td>Microsoft Power Query for Excel</td><td><code>a672d62c-fc7b-4e81-a576-e60dc46e951d</code></td><td>Optional</td></tr>
+      <tr><td>Microsoft Whiteboard Client</td><td><code>57336123-6e14-4acc-8dcf-287b6088aa28</code></td><td>Optional</td></tr>
+    </table>
+    </div>
+  </div>
+</section>
+
+<section id="faq">
+  <div class="wrap">
+    <h2>Questions admins ask</h2>
+    <details><summary>Will this break Azure CLI for my admins?</summary><p>Not if they're on your list. Assigned users and direct members of assigned groups keep working. Simulate shows everyone who used each app in the last 30 days so you can add them first.</p></details>
+    <details><summary>Does it affect certificate or service principal automation?</summary><p>No. App-only sign-in (certificates, secrets, managed identities) isn't affected. Only automation that signs in as a user is, and Simulate flags it.</p></details>
+    <details><summary>What about MSP or partner technicians (GDAP)?</summary><p>Accounts signing in from a partner's tenant may not be assignable in yours. They're marked EXTERNAL and the app is rated HIGH RISK so you can decide.</p></details>
+    <details><summary>Does this stop ConsentFix completely?</summary><p>It removes the attack path for everyone you haven't assigned. Your assigned admins can still be phished, and MFA alone doesn't stop it. Pair it with Conditional Access that limits these apps to trusted locations and managed or compliant devices, and monitor sign-ins to them.</p></details>
+    <details><summary>Can't I just do this in the Entra portal?</summary><p>Only for apps that already have a service principal in your tenant, and with no impact check, lockout guard or rollback. The script creates missing ones, checks impact, and records every change.</p></details>
+    <details><summary>Is it free?</summary><p>Yes. MIT licensed, no telemetry, no account. It talks only to Microsoft Graph and Entra ID.</p></details>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>ConsentFix Protection v3.1.1 by <a href="https://github.com/ReverseSecurity">SecurityDummy (ReverseSecurity)</a>. MIT licensed. Not a Microsoft product. Provided as is, without warranty. Run Audit and Simulate first.</p>  </div>
+</footer>
+
+</body>
+</html>

@@ -1,0 +1,40 @@
+name: Lint
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: Parse + PSScriptAnalyzer
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Parse script
+        shell: pwsh
+        run: |
+          $tokens = $null; $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("$PWD/ConsentFix-Protection.ps1", [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count) {
+            $errors | ForEach-Object { "::error file=ConsentFix-Protection.ps1,line=$($_.Extent.StartLineNumber)::$($_.Message)" }
+            exit 1
+          }
+          "Parsed OK"
+
+      - name: PSScriptAnalyzer (errors)
+        shell: pwsh
+        run: |
+          Set-PSRepository PSGallery -InstallationPolicy Trusted
+          Install-Module PSScriptAnalyzer -Scope CurrentUser -Force
+          # The device-code token must be passed to Connect-MgGraph as a SecureString,
+          # so the plaintext-conversion rule is a known, reviewed exception.
+          $results = Invoke-ScriptAnalyzer -Path ./ConsentFix-Protection.ps1 -Severity Error `
+            -ExcludeRule PSAvoidUsingConvertToSecureStringWithPlainText
+          $results | Format-Table -AutoSize
+          if ($results) { exit 1 }
+          "No analyzer errors"
